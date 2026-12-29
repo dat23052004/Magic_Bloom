@@ -110,48 +110,30 @@ public class LevelManager : Singleton<LevelManager>
         int totalTubes = tubes.Count;
 
         Camera cam = Camera.main;
-        float camHelfHeight = cam.orthographicSize;
-        float camHelfWidth = camHelfHeight * cam.aspect;
-        float availableWidth = camHelfWidth * 2f;
-
+        float availableWidth = 2f * cam.orthographicSize * cam.aspect;
         ComputeRows(totalTubes, out int topCount, out int bottomCount);
         bool twoRows = bottomCount > 0;
         foreach (var tube in tubes)
             tube.transform.localScale = Vector3.one;
-        // ── Scale khi > 12 ──
-        float scale = 1f;
-        if (totalTubes > Constant.MAX_TUBES_NO_SCALE)
-        {
-            // Lấy tubeWidth ở scale=1 để tính
-            float originalWidth = EstimateTubeWidth(tubes[0].transform);
-            int maxRowCount = Mathf.Max(topCount, bottomCount);
-            float spacingAtRow = spacingCurve.Evaluate(Mathf.Min(maxRowCount, 7));
-            float neededWidth = maxRowCount * originalWidth + (maxRowCount - 1) * spacingAtRow;
 
-            // Fit vào 90% màn hình (giữ padding 2 bên)
-            float usableWidth = availableWidth * 0.9f;
-            if (neededWidth > usableWidth) scale = usableWidth / neededWidth;
-
-            scale = Mathf.Clamp(scale, 0.55f, 1f);
-            Debug.Log(scale);
-        }
-
-        // Apply scale
+        // Fit the widest row, including the gaps, with 5% clearance on both sides.
+        float tubeWidth = EstimateTubeWidth(tubes[0].transform);
+        int widestRow = Mathf.Max(topCount, bottomCount);
+        float rowWidth = widestRow * tubeWidth + (widestRow - 1) * spacingCurve.Evaluate(widestRow);
+        float scale = Mathf.Min(1f, availableWidth * 0.9f / rowWidth);
         foreach (var tube in tubes)
             tube.transform.localScale = Vector3.one * scale;
-
-        float tubeWidth = EstimateTubeWidth(tubes[0].transform); // bounds đã tính scale
 
         float twoRowOffset = rowOffsetWorld * 0.5f * scale;
         float topY = twoRows ? spawnRoot.position.y + twoRowOffset : spawnRoot.position.y;
         float bottomY = -spawnRoot.position.y - twoRowOffset;
 
-        LayoutRowAutoSpacing(CurrentViews, 0, topCount, topY, spawnRoot.position.x, tubeWidth, availableWidth);
+        LayoutRowAutoSpacing(tubes, 0, topCount, topY, spawnRoot.position.x, tubeWidth, scale);
 
         if (bottomCount > 0)
-            LayoutRowAutoSpacing(CurrentViews, topCount, bottomCount, bottomY, spawnRoot.position.x, tubeWidth, availableWidth);
+            LayoutRowAutoSpacing(tubes, topCount, bottomCount, bottomY, spawnRoot.position.x, tubeWidth, scale);
     }
-    private void LayoutRowAutoSpacing(List<TubeView> tubes, int start, int count, float y, float centerX, float tubeWidth, float availableWidth)
+    private void LayoutRowAutoSpacing(List<TubeView> tubes, int start, int count, float y, float centerX, float tubeWidth, float scale)
     {
         if (count <= 0) return;
 
@@ -163,7 +145,7 @@ public class LevelManager : Singleton<LevelManager>
 
         float spacingWanted = spacingCurve.Evaluate(count);
 
-        float step = tubeWidth + spacingWanted;
+        float step = (tubeWidth + spacingWanted) * scale;
         float mid = (count - 1) * 0.5f;
 
         for (int i = 0; i < count; i++)

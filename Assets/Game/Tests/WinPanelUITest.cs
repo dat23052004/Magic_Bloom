@@ -9,6 +9,7 @@ using TMPro;
 /// </summary>
 public class WinPanelUITest : MonoBehaviour
 {
+#if UNITY_EDITOR
     [Header("Test Settings")]
     [SerializeField] private KeyCode triggerKey = KeyCode.T;
 
@@ -59,4 +60,5 @@ public class WinPanelUITest : MonoBehaviour
         int coins = ShopService.Ins != null ? ShopService.Ins.Coins : 0;
         Debug.Log($"<color=cyan>[Test] Level: {level} | Coins hiện tại: {coins}</color>");
     }
+#endif
 }

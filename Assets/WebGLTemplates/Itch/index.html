@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#081433">
+  <title>Magic Bloom</title>
+  <style>
+    * {box-sizing:border-box}
+    html, body {margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#081433;color:white}
+    main {position:fixed;inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);display:grid;place-items:center}
+    canvas {display:block;touch-action:none;outline:0;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+    #loading {position:absolute;text-align:center;width:min(74%,310px);font:600 16px system-ui,sans-serif}
+    h1 {color:#ffdc82;font:800 clamp(24px,6vw,38px) system-ui,sans-serif;margin:0 0 20px}
+    progress {appearance:none;width:85%;height:10px;border:none;border-radius:8px;overflow:hidden;background:#24385e;accent-color:#66e4e0}
+    progress::-webkit-progress-bar {background:#24385e}
+    progress::-webkit-progress-value {background:linear-gradient(90deg,#39a5ea,#66e4e0)}
+  </style>
+</head>
+<body>
+  <main>
+    <canvas id="unity-canvas" tabindex="0" aria-label="Magic Bloom water sorting puzzle"></canvas>
+    <div id="loading" role="status"><h1>Magic Bloom</h1><progress max="1" value="0" aria-label="Loading"></progress></div>
+  </main>
+  <script src="Build/{{{ LOADER_FILENAME }}}"></script>
+  <script>
+    const stage = document.querySelector("main");
+    const canvas = document.querySelector("canvas");
+    const loading = document.getElementById("loading");
+    const bar = loading.querySelector("progress");
+    // Keep the playfield aspect stable as the mobile address bar or orientation changes.
+    const ratio = Math.max(0.45, Math.min(9 / 16, stage.clientWidth / Math.max(1, stage.clientHeight)));
+    function fit() {
+      const height = Math.min(stage.clientHeight, stage.clientWidth / ratio);
+      canvas.style.width = Math.round(height * ratio) + "px";
+      canvas.style.height = Math.floor(height) + "px";
+    }
+    fit();
+    new ResizeObserver(fit).observe(stage);
+    canvas.addEventListener("contextmenu", event => event.preventDefault());
+    canvas.addEventListener("pointerdown", () => canvas.focus({preventScroll:true}));
+    function failed() {
+      loading.textContent = "Could not load the game. Refresh this page or try a browser with WebGL 2.";
+    }
+    if (typeof createUnityInstance !== "function") {
+      failed();
+    } else {
+      createUnityInstance(canvas, {
+        dataUrl: "Build/{{{ DATA_FILENAME }}}",
+        frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+        codeUrl: "Build/{{{ CODE_FILENAME }}}",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+        productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+        productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+        devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2, 1920 / Math.max(1,canvas.clientHeight))
+      }, fraction => { bar.value = fraction; }).then(() => loading.remove()).catch(failed);
+    }
+  </script>
+</body>
+</html>

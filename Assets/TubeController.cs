@@ -23,8 +23,8 @@ public class TubeController : Singleton<TubeController>
     [Header("Angle Ranges (computed from model)")]
     [SerializeField] private float angleA_Min = -25f;         // rót ít -> chuẩn bị nhẹ
     [SerializeField] private float angleA_Max = -45f;         // rót nhiều -> chuẩn bị sâu
-    [SerializeField] private float pourAngleMin = -60f;       // rót ít
-    [SerializeField] private float pourAngleMax = -80f;       // rót nhiều
+    [Header("Pour")]
+    [SerializeField, Min(0.1f)] private float pourDuration = 1f;
 
     [SerializeField] private float winCheckDelay = 1f;
 
@@ -36,7 +36,7 @@ public class TubeController : Singleton<TubeController>
     private Tween winCheckTween;
     public void OnTubeClicked(TubeView tube)
     {
-        if (locked || tube == null || tube.model == null) return;
+        if (locked || tube == null || tube.model == null || DOTween.IsTweening(tube)) return;
         if (tubeSelected == null)
         {
             Select(tube);
@@ -62,6 +62,24 @@ public class TubeController : Singleton<TubeController>
         return views.IndexOf(view);
     }
 
+    private Tween MoveLift(TubeView view, Vector3 destination, SfxCue? sound = null)
+    {
+        Transform tube = view.transform;
+        float previousY = 0f;
+        return tube.DOLocalMove(destination, liftTime).SetEase(liftEase)
+            .OnStart(() =>
+            {
+                previousY = tube.localPosition.y;
+                if (sound.HasValue) AudioManager.Ins.PlaySFX(sound.Value);
+            })
+            .OnUpdate(() =>
+            {
+                float y = tube.localPosition.y;
+                view.OnLiftStep(y - previousY);
+                previousY = y;
+            });
+    }
+
     private void Select(TubeView tube)
     {
         AudioManager.Ins.PlaySFX(SfxCue.BottleUp);
@@ -79,9 +97,7 @@ public class TubeController : Singleton<TubeController>
 
         locked = true;
 
-        currentTween = tube.transform
-            .DOLocalMove(selectedBaseLocalPos + Vector3.up * liftY, liftTime)
-            .SetEase(liftEase)
+        currentTween = MoveLift(tube, selectedBaseLocalPos + Vector3.up * liftY)
             .OnComplete(() => locked = false);
     }
 
@@ -91,9 +107,7 @@ public class TubeController : Singleton<TubeController>
         AudioManager.Ins.PlaySFX(SfxCue.BottleDown);
         tubeSelected.RestoreSortingAfterPour();
         KillTween();
-        currentTween = tubeSelected.transform
-           .DOLocalMove(selectedBaseLocalPos, liftTime)
-           .SetEase(liftEase)
+        currentTween = MoveLift(tubeSelected, selectedBaseLocalPos)
            .OnComplete(() =>
            {
                tubeSelected = null;
@@ -103,7 +117,6 @@ public class TubeController : Singleton<TubeController>
 
     private void SwitchSelect(TubeView from, TubeView to)
     {
-        // AudioManager.Ins.PlaySFX(SfxCue.BottleUp);
         KillTween();
         locked = true;
 
@@ -113,23 +126,8 @@ public class TubeController : Singleton<TubeController>
         to.BoostSortingForPour();
         seq = DOTween.Sequence();
 
-        // A đi xuống
-        seq.Append(from.transform
-            .DOLocalMove(fromBase, liftTime)
-            .OnStart(() =>
-            {
-                AudioManager.Ins.PlaySFX(SfxCue.BottleDown);
-            })
-            .SetEase(liftEase));
-
-        // B đi lên CÙNG LÚC
-        seq.Join(to.transform
-            .DOLocalMove(toBase + Vector3.up * liftY, liftTime)
-             .OnStart(() =>
-             {
-                 AudioManager.Ins.PlaySFX(SfxCue.BottleUp);
-             })
-            .SetEase(liftEase));
+        seq.Append(MoveLift(from, fromBase, SfxCue.BottleDown));
+        seq.Join(MoveLift(to, toBase + Vector3.up * liftY, SfxCue.BottleUp));
 
         seq.OnComplete(() =>
         {
@@ -164,42 +162,27 @@ public class TubeController : Singleton<TubeController>
         Vector3 liftWorldPos = tube.position;
         Quaternion liftWorldRot = tube.rotation;
 
-        ColorSegment topSegBeforePour = default;
+        float dir = pour == from.pourPoint_Right ? 1f : -1f;
+        float approachAngle = -dir * ComputeAngleA(from.model);
 
-        // tính thời gian “đổ”
-        int amount = 0;
-        if (from.model.GetTop(out var topSeg))
+        seq = DOTween.Sequence().SetLink(from.gameObject);
+        seq.Append(MoveToPourSpot(from, pour, receive, pourAboveReceive, sideOffsetAmount,
+            approachAngle, moveSpeed, approachTiltTime, minMoveTime));
+        seq.Append(CreatePourFlowTween(from, to, pour, dir, approachAngle));
+        seq.OnKill(() =>
         {
-            amount = topSeg.Amount;
-            topSegBeforePour = topSeg;
-        }
-
-        float dir = Mathf.Sign(receive.position.x - pour.position.x);
-        if (Mathf.Abs(dir) < 0.0001f) dir = 1f;
-
-        float angleAtA = ComputeAngleA(from.model);
-        float signedAngleA = -dir * angleAtA;
-
-        float anglePour = ComputePourAngle(from.model);
-        float signedAnglePour = -dir * anglePour;
-
-        seq = DOTween.Sequence();
-
-        Tween go = MoveToPourSpot(tube, pour, receive, pourAboveReceive, sideOffsetAmount, signedAngleA, moveSpeed, approachTiltTime, minMoveTime);
-
-        int fromTopIndex = from.model.segments.Count - 1;
-        int toTopIndex = to.model.segments.Count - 1;
-        
-        // Lấy index TRƯỚC khi pour để record undo
-        int fromIndex = GetTubeIndex(from);
-        int toIndex = GetTubeIndex(to);
-
-        float pourDuration = 0.6f; // thời gian đổ cố định cho đẹp
-        var t2 = RotateWhileSlidePourToReceiveX_ThenHold(tube, pour, receive, signedAnglePour, pourDuration);
-        var flow = CreatePourFlowTween(from, to, fromTopIndex, toTopIndex, amount,fromIndex, toIndex, topSegBeforePour, pour, receive, pourDuration);
-
-        seq.Append(go);
-        seq.Append(t2).Join(flow);
+            if (tubeSelected != from) return;
+            if (to != null) to.Refresh();
+            if (from != null)
+            {
+                tube.localPosition = basePos;
+                tube.localRotation = Quaternion.identity;
+                from.RestoreSortingAfterPour();
+                from.Refresh();
+            }
+            tubeSelected = null;
+            locked = false;
+        });
 
         // Sau khi pour xong → unlock ngay, check win, rồi return animation chạy riêng
         seq.AppendCallback(() =>
@@ -215,10 +198,11 @@ public class TubeController : Singleton<TubeController>
             float backRotDur = 0.18f;
             float backMoveDur = 0.25f;
 
-            var returnSeq = DOTween.Sequence();
-            returnSeq.Append(tube.DORotateQuaternion(liftWorldRot, backRotDur).SetEase(tiltEase));
+            var returnSeq = DOTween.Sequence().SetLink(from.gameObject).SetTarget(from);
+            returnSeq.Append(tube.DORotateQuaternion(liftWorldRot, backRotDur).SetEase(tiltEase)
+                .OnUpdate(() => from.DrawLiquid(from.FillHeight)));
             returnSeq.Append(tube.DOMove(liftWorldPos, backMoveDur).SetEase(moveEase));
-            returnSeq.Append(tube.DOLocalMove(basePos, liftTime).SetEase(liftEase));
+            returnSeq.Append(MoveLift(from, basePos));
             returnSeq.OnComplete(() =>
             {
                 from.RestoreSortingAfterPour();
@@ -293,16 +277,16 @@ public class TubeController : Singleton<TubeController>
         });
     }
 
-    private Tween MoveToPourSpot(Transform tube, Transform pour, Transform receive, float upOffset
+    private Tween MoveToPourSpot(TubeView from, Transform pour, Transform receive, float upOffset
      , float sideOffset, float angleA, float speed, float approachTiltTime, float minMoveTime)
     {
+        Transform tube = from.transform;
         Vector3 startTubePos = tube.position;
         Quaternion startRot = tube.rotation;
         Vector3 startPourPos = pour.position;
 
-        // đứng cùng phía so với tube nhận
-        float dirX = Mathf.Sign(tube.position.x - receive.position.x);
-        if (dirX == 0) dirX = 1f;
+        // Keep the spout on the pouring side even when both tubes share a column.
+        float dirX = -Mathf.Sign(pour.localPosition.x);
 
         Vector3 approachPourPos = receive.position + Vector3.up * upOffset + Vector3.right * dirX * sideOffset;
         float d = Vector3.Distance(startPourPos, approachPourPos);
@@ -318,6 +302,7 @@ public class TubeController : Singleton<TubeController>
                 float uRot = DOVirtual.EasedValue(0f, 1f, reach, tiltEase);
                 float zAngle = Mathf.Lerp(0f, angleA, uRot);
                 ApplyPoseKeepPour(tube, startTubePos, startRot, startPourPos, pourPos, zAngle);
+                from.DrawLiquid(from.FillHeight);
             }).SetEase(Ease.Linear);
     }
 
@@ -330,57 +315,88 @@ public class TubeController : Singleton<TubeController>
         Vector3 offset = rot * Quaternion.Inverse(startRot) * (startTubePos - startPourPos);
         tube.position = pourPos + offset;
     }
-    private Tween RotateWhileSlidePourToReceiveX_ThenHold(Transform tube, Transform pour, Transform receive, float angleTo, float duration)
+
+    private Tween CreatePourFlowTween(TubeView from, TubeView to, Transform lip, float direction, float approachAngle)
     {
-        Vector3 startTubePos = default;
-        Quaternion startRot = default;
-        Vector3 startPourPos = default;
-        Vector3 targetPourPos = default;
+        const float start = 0.15f;
+        const float stop = 0.75f;
+        const float flight = 0.15f;
+        const float release = stop - 0.03f;
 
-        float angleFrom = 0f;
-        Tweener tw = null;
-        tw = DOVirtual.Float(0f, 1f, 1f, t01 =>
+        Transform tube = from.transform;
+        Vector3 tubePos = default;
+        Quaternion rotation = default;
+        Vector3 lipPos = default;
+        // Leave space for the HUD when the receiving tube is in the upper row.
+        Camera cam = Camera.main;
+        float halfHeight = Vector3.Distance(tube.position, from.receivePoint.position);
+        float boardTop = cam.transform.position.y + cam.orthographicSize * 0.74f;
+        float recoveryY = Mathf.Min(to.receivePoint.position.y + halfHeight, boardTop - halfHeight);
+        float fromStart = from.FillHeight;
+        float toStart = to.FillHeight;
+        Color color = default;
+
+        Tween flow = DOVirtual.Float(0f, 1f, pourDuration, t =>
         {
-            float uRot = DOVirtual.EasedValue(0f, 1f, t01, tiltEase);
-            float z = Mathf.Lerp(angleFrom, angleTo, uRot);
+            // Delay the receiving level by the time it takes the jet to reach the surface.
+            float drained = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(start, stop, t));
+            float received = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(start, stop, t - flight));
+            float sourceHeight = Mathf.Lerp(fromStart, from.FillHeight, drained);
+            float targetHeight = Mathf.Lerp(toStart, to.FillHeight, received);
 
-            Vector3 pourPos = Vector3.Lerp(startPourPos, targetPourPos, t01);
+            // Narrow the contact at the rim as the last of the top colour leaves.
+            float contact = Mathf.SmoothStep(0f, 1f, (stop - t) / flight);
+            float angle = Mathf.SmoothStep(approachAngle, -direction * from.PourAngle(sourceHeight, lip, contact), t / start);
+            Vector3 spout = lipPos;
+            spout.x = Mathf.Lerp(lipPos.x, to.receivePoint.position.x, Mathf.SmoothStep(0f, 0.8f, t / stop));
+            ApplyPoseKeepPour(tube, tubePos, rotation, lipPos, spout, angle);
 
-            ApplyPoseKeepPour(tube, startTubePos, startRot, startPourPos, pourPos, z);
+            // After detachment the jet falls from its last position, while the lip rises.
+            if (t > release)
+            {
+                float recovery = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(release, 1f, t));
+                tube.rotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(angle, approachAngle, recovery));
+                Vector3 position = tube.position;
+                position.y = Mathf.Lerp(position.y, recoveryY, recovery);
+                tube.position = position;
+            }
+
+            float head = (t - start) / flight;
+            float tail = (t - stop) / flight;
+            float outflow = Mathf.SmoothStep(0f, 1f, head) * contact;
+            float impact = Mathf.SmoothStep(0f, 1f, (t - start - flight) / 0.06f)
+                         * Mathf.SmoothStep(0f, 1f, (1f - t) / (1f - stop));
+            from.DrawLiquid(sourceHeight, outflow: outflow);
+            to.DrawLiquid(targetHeight, impact);
+            if (head > 0f && tail < 1f)
+                to.ShowStream(spout, color, targetHeight, head, tail, impact);
+            else
+                to.HideStream();
         })
         .SetEase(Ease.Linear)
         .OnStart(() =>
         {
-            // snapshot đúng thời điểm bắt đầu tween #2
-            startTubePos = tube.position;
-            startRot = tube.rotation;
-            startPourPos = pour.position;
+            tubePos = tube.position;
+            rotation = tube.rotation;
+            lipPos = lip.position;
+            from.model.GetTop(out var segment);
+            color = ColorPalette.GetColor(segment.colorId);
+            LevelManager.Ins?.RecordMode(GetTubeIndex(from), GetTubeIndex(to), segment);
+            Rules.Pour(from.model, to.model);
 
-            angleFrom = tube.eulerAngles.z;
-            if (angleFrom > 180f) angleFrom -= 360f;
-
-            // chỉ canh X: đưa pour.x về receive.x
-            targetPourPos = new Vector3(receive.position.x, startPourPos.y, startPourPos.z);
+            // The source keeps its previous colour stack until the top layer has drained.
+            to.Refresh();
+        })
+        .OnComplete(() =>
+        {
+            from.Refresh();
+            to.Refresh();
         });
 
-        return tw;
-    }
-    private Tween CreatePourFlowTween(TubeView from, TubeView to, int fromTopIndex, int toTopIndex, int amounts,int fromIndex, int toIndex, ColorSegment topSegBeforePour,  Transform pour, Transform receive, float duration)
-    {
-        Tweener tween = null;
-
-        tween = DOVirtual.Float(0f, 1f, 1f, _ => { })
-            .SetEase(Ease.Linear)
-            .OnStart(() =>
-            {
-                LevelManager.Ins?.RecordMode(fromIndex, toIndex, topSegBeforePour);
-
-                Rules.Pour(from.model, to.model);
-                from.AnimateTopOnly(fromTopIndex, -amounts, duration);
-                to.AnimateTopOnly(toTopIndex, +amounts, duration);
-            });
-
-        return tween;
+        // Keep both cues on the same timeline as the jet, including pauses and cancellation.
+        return DOTween.Sequence().Append(flow)
+            .InsertCallback(start * pourDuration, () => AudioManager.Ins.PlaySFX(SfxCue.WaterPour))
+            .InsertCallback((start + flight) * pourDuration, () => AudioManager.Ins.PlaySFX(SfxCue.WaterSplash));
     }
 
     private float ComputeAngleA(TubeModel model)
@@ -389,13 +405,6 @@ public class TubeController : Singleton<TubeController>
 
         float amount01 = Mathf.Clamp01((float)model.filledAmount / model.capacity);
         return Mathf.Abs(Mathf.Lerp(angleA_Max, angleA_Min, amount01));
-    }
-
-    private float ComputePourAngle(TubeModel model)
-    {
-        if (!model.GetTop(out var TopSeg)) return 0f;
-        float amount01 = Mathf.Clamp01((float)(model.filledAmount - TopSeg.Amount) / model.capacity);
-        return Mathf.Abs(Mathf.Lerp(pourAngleMax, pourAngleMin, amount01));
     }
 
     void KillSeq()

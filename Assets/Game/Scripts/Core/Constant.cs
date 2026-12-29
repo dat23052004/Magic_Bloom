@@ -1,7 +1,6 @@
 ﻿public static class Constant
 {
     // Load level related constants
-    public const int MAX_TUBES_NO_SCALE = 12;
     public const int MAX_PER_ROW = 7;
 
     // Save related constants

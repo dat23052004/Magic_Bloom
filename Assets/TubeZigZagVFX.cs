@@ -29,6 +29,7 @@ public class TubeZigZagVFX : MonoBehaviour
         if(leftRoot) leftRoot.gameObject.SetActive(false);
         if(rightRoot) rightRoot.gameObject.SetActive(false);
     }
+#if UNITY_EDITOR
     void Update()
     {
         if (Input.GetKeyDown(KeyCode.Space))
@@ -37,6 +38,7 @@ public class TubeZigZagVFX : MonoBehaviour
         }
     }
 
+#endif
     public void Play()
     {
         if (!leftRoot || !rightRoot || !tubeBottom || !tubeTop) return;

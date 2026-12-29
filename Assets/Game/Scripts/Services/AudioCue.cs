@@ -12,7 +12,9 @@ public enum SfxCue
     AddTube,
     Shuffle,
     ComboHigh,
-    Win
+    Win,
+    WaterPour,
+    WaterSplash
 }
 
 public enum MusicCue
@@ -40,6 +42,8 @@ public static class AudioCueCatalog
             SfxCue.Shuffle => "size_up5",
             SfxCue.ComboHigh => "size_up",
             SfxCue.Win => "end_win",
+            SfxCue.WaterPour => "Water_Pour",
+            SfxCue.WaterSplash => "Water_Splash",
             _ => cue.ToString(),
         };
     }

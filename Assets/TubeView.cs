@@ -1,9 +1,6 @@
 ﻿using DG.Tweening;
-using System;
-using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.UI;
 
 [System.Serializable]
 public struct CapSkin
@@ -22,6 +19,8 @@ public class TubeView : MonoBehaviour
     [SerializeField] public Transform receivePoint;
     [SerializeField] private SpriteRenderer segmentPrefab;
     [SerializeField] private SpriteRenderer waterRect;
+    [SerializeField] private Material pourStreamMaterial;
+    [SerializeField, Min(0.01f)] private float streamRadius = 0.135f;
 
     [Header("Cap Animation")]
     [SerializeField] private Transform cap;
@@ -38,7 +37,28 @@ public class TubeView : MonoBehaviour
     [Range(0f, 0.5f)]
     [SerializeField] private float bottomBoost = 0.30f;
 
-    List<SpriteRenderer> segmentViews = new();
+    // Same length as _Layers in TubeLiquid.shader. Levels currently use 6–10 units.
+    private const int MaxLayers = 16;
+    private static readonly int TankId = Shader.PropertyToID("_Tank");
+    private static readonly int LayersId = Shader.PropertyToID("_Layers");
+    private static readonly int LayerCountId = Shader.PropertyToID("_LayerCount");
+    private static readonly int SloshId = Shader.PropertyToID("_Slosh");
+    private static readonly int ImpactId = Shader.PropertyToID("_Impact");
+    private static readonly int OutflowId = Shader.PropertyToID("_Outflow");
+    private static readonly int JetId = Shader.PropertyToID("_Jet");
+    private static readonly int EndsId = Shader.PropertyToID("_Ends");
+
+    private readonly Vector4[] layers = new Vector4[MaxLayers];
+    private readonly float[] layerHeights = new float[MaxLayers];
+    private MaterialPropertyBlock liquidProperties;
+    private MaterialPropertyBlock streamProperties;
+    private SpriteRenderer liquid;
+    private SpriteRenderer stream;
+    private int layerCount;
+    private float bottomY;
+    private Vector2 surfaceWave;
+
+    internal float FillHeight => HeightForUnits(model.filledAmount);
 
     [SerializeField] private SortingGroup sortingGroup;
 
@@ -48,8 +68,14 @@ public class TubeView : MonoBehaviour
     public void Init(TubeModel m)
     {
         model = m;
-        EnsureViewCount();
-        BuildSements();
+        bottomY = waterRect.transform.localPosition.y - waterRect.size.y * 0.5f;
+        float height = pourPoint_Right.localPosition.y - bottomY;
+        liquid = Instantiate(segmentPrefab, segmentsRoot);
+        liquid.name = "Liquid";
+        liquid.size = new Vector2(waterRect.size.x, height);
+        liquid.transform.localPosition = new Vector3(waterRect.transform.localPosition.x, bottomY + height * 0.5f, 0f);
+        liquidProperties = new MaterialPropertyBlock();
+        Refresh();
 
         if (cap != null)
             capRenderer = cap.GetComponent<SpriteRenderer>();
@@ -88,218 +114,145 @@ public class TubeView : MonoBehaviour
 
         // Không tìm thấy → giữ sprite mặc định trên prefab
     }
-    public void BuildSements()
+
+    private float HeightForUnits(int units)
     {
-        if (model == null || waterRect == null) return;
+        if (units <= 0) return 0f;
+        if (units >= model.capacity) return waterRect.size.y;
 
-        float innerH = waterRect.size.y;
-        float innerW = waterRect.size.x;
-
-        float bottomY = waterRect.transform.localPosition.y - innerH * 0.5f;
-
-        for (int i = 0; i < segmentViews.Count; i++)
-            segmentViews[i].gameObject.SetActive(false);
-
-        // Nếu trống: giữ 1 segment dưới đáy bottomY
-        if (model.segments.Count == 0)
-        {
-            var sr = segmentViews[0];
-            sr.gameObject.SetActive(true);
-
-            sr.size = new Vector2(innerW, 0f);
-            sr.transform.localPosition = new Vector3(0f, bottomY, 0f);
-
-            var c = sr.color;
-            c.a = 0f;
-            sr.color = c;
-            return;
-        }
-
-        // 1) Build layer heights (chỉ bù đáy)
-        int N = model.capacity;
-        float ideal = innerH / N;
-        float bottomH = ideal * (1 + bottomBoost);             // boost đáy
-        float otherH = (innerH - bottomH) / (N - 1);
-
-        float[] layerH = new float[N];
-        layerH[0] = bottomH;
-        for (int i = 1; i < N; i++) layerH[i] = otherH;
-
-        // 2) Render segments
-        float yCursor = bottomY;
-        int filledUnits = 0;
-        int viewIndex = 0;
-
-        foreach (var seg in model.segments)
-        {
-            if (viewIndex >= segmentViews.Count) break;
-
-            float segH = 0f;
-            for (int i = 0; i < seg.Amount; i++)
-                segH += layerH[filledUnits + i];
-
-            var sr = segmentViews[viewIndex++];
-            sr.gameObject.SetActive(true);
-            sr.size = new Vector2(innerW, segH);
-            sr.transform.localPosition =
-                new Vector3(0f, yCursor + segH * 0.5f, 0f);
-            sr.color = ColorPalette.GetColor(seg.colorId);
-
-            yCursor += segH;
-            filledUnits += seg.Amount;
-        }
+        float first = waterRect.size.y / model.capacity * (1f + bottomBoost);
+        return first + (units - 1) * (waterRect.size.y - first) / (model.capacity - 1);
     }
-    private void EnsureViewCount()
+
+    internal void Refresh()
     {
-        int need = Mathf.Max(1, model.segments.Count);
-
-        while (segmentViews.Count < need)
+        HideStream();
+        layerCount = model.segments.Count;
+        int units = 0;
+        for (int i = 0; i < layerCount; i++)
         {
-            var sr = Instantiate(segmentPrefab, segmentsRoot);
-            sr.name = $"Segment_{segmentViews.Count}";
-            sr.maskInteraction = SpriteMaskInteraction.VisibleInsideMask;
-            sr.drawMode = SpriteDrawMode.Sliced;
-            sr.gameObject.SetActive(false);
-            segmentViews.Add(sr);
+            ColorSegment segment = model.segments[i];
+            Color color = ColorPalette.GetColor(segment.colorId);
+            layers[i] = QualitySettings.activeColorSpace == ColorSpace.Linear ? color.linear : color;
+            units += segment.Amount;
+            layerHeights[i] = HeightForUnits(units);
         }
-
-        for (int i = segmentViews.Count - 1; i >= need; i--)
-        {
-            Destroy(segmentViews[i].gameObject);
-            segmentViews.RemoveAt(i);
-        }
+        DrawLiquid(FillHeight);
     }
-    internal void AnimateTopOnly(int topIndexBefore, int amountDelta, float dur)
+
+    internal void OnLiftStep(float deltaY)
     {
-        if (model == null || waterRect == null) return;
-        if (segmentViews == null || segmentViews.Count == 0) return;
-        if (amountDelta == 0) return;
-        Tween topTween = null;
+        if (!liquid.enabled) return;
 
-        if (topTween != null && topTween.IsActive())
-            topTween.Kill();
+        // The edges follow the glass while the centre lags. Keep the residual phase on rapid taps.
+        surfaceWave.x += deltaY * 0.075f;
+        surfaceWave = Vector2.ClampMagnitude(surfaceWave, 0.10f);
+    }
 
-        // 1) LẤY KÍCH THƯỚC LOCAL CHUẨN
-        float innerH = waterRect.size.y;
-        float innerW = waterRect.size.x;
-        float bottomY = waterRect.transform.localPosition.y - innerH * 0.5f;
+    private void LateUpdate()
+    {
+        if (surfaceWave.sqrMagnitude == 0f) return;
 
-        // 2) TÍNH layerH[] (GIỐNG BUILD)
-        int N = model.capacity;
-        float ideal = innerH / N;
-        float bottomH = ideal * (1f + bottomBoost);
-        float otherH = (innerH - bottomH) / (N - 1);
+        // Rotate the displacement and its quadrature, with frame-rate independent damping.
+        float dt = Time.deltaTime;
+        float phase = dt * (2f * Mathf.PI * 2.6f);
+        float cos = Mathf.Cos(phase);
+        float sin = Mathf.Sin(phase);
+        surfaceWave = new Vector2(surfaceWave.x * cos - surfaceWave.y * sin,
+                                  surfaceWave.x * sin + surfaceWave.y * cos) * Mathf.Exp(-5.6f * dt);
+        if (!liquid.enabled || surfaceWave.sqrMagnitude < 0.000001f)
+            surfaceWave = Vector2.zero;
 
-        float[] layerH = new float[N];
-        layerH[0] = bottomH;
-        for (int i = 1; i < N; i++)
-            layerH[i] = otherH;
+        liquidProperties.SetFloat(SloshId, surfaceWave.x);
+        liquid.SetPropertyBlock(liquidProperties);
+    }
 
-        // Helper: cộng chiều cao theo unit
-        float SumUnits(int startUnit, int count)
+    // Invert the area below a horizontal line in a tilted rectangle.
+    // The filled region starts as a triangle, becomes a trapezoid, then mirrors at half volume.
+    private static float SurfaceHeight(float fraction, float spanX, float spanY)
+    {
+        float wide = Mathf.Max(spanX, spanY);
+        float narrow = Mathf.Min(spanX, spanY);
+        float area = Mathf.Min(fraction, 1f - fraction) * wide;
+        float level = area < 0.5f * narrow
+            ? Mathf.Sqrt(2f * area * narrow)
+            : area + 0.5f * narrow;
+        float offset = level - 0.5f * (wide + narrow);
+        return fraction <= 0.5f ? offset : -offset;
+    }
+
+    internal void DrawLiquid(float height, float impact = 0f, float outflow = 0f)
+    {
+        liquid.enabled = layerCount > 0 && height > 0.001f;
+        if (!liquid.enabled) return;
+
+        Vector2 size = liquid.size;
+        Vector3 up = segmentsRoot.InverseTransformDirection(Vector3.up);
+        float spanX = size.x * Mathf.Abs(up.x);
+        float spanY = size.y * Mathf.Abs(up.y);
+        // A fully drained colour must no longer tint the newly exposed surface.
+        int visibleLayers = layerCount;
+        if (visibleLayers > 1 && height <= layerHeights[visibleLayers - 2])
+            visibleLayers--;
+
+        for (int i = 0; i < visibleLayers; i++)
         {
-            float h = 0f;
-            for (int i = 0; i < count; i++)
-                h += layerH[startUnit + i];
-            return h;
+            float h = i == visibleLayers - 1 ? height : layerHeights[i];
+            layers[i].w = SurfaceHeight(h / size.y, spanX, spanY);
         }
 
-        // CASE A: FROM (amountDelta < 0)
-        if (amountDelta < 0)
+        liquidProperties.SetVector(TankId, new Vector4(size.x, size.y, up.x, up.y));
+        liquidProperties.SetVectorArray(LayersId, layers);
+        liquidProperties.SetFloat(LayerCountId, visibleLayers);
+        liquidProperties.SetFloat(ImpactId, impact);
+        liquidProperties.SetFloat(OutflowId, outflow);
+        liquid.SetPropertyBlock(liquidProperties);
+    }
+
+    internal float PourAngle(float height, Transform lip, float contact)
+    {
+        // Place the free surface just inside the lip. As the tube empties,
+        // the wet part of the opening narrows and the tube approaches horizontal.
+        Vector2 size = liquid.size;
+        float fraction = height / size.y;
+        float lipInset = size.x * 0.5f - Mathf.Abs(lip.localPosition.x) + streamRadius * 0.5f;
+        float wetWidth = contact * Mathf.Clamp(lipInset, 0f, fraction * size.x * 0.75f);
+        float dryWidth = size.x - wetWidth;
+        float dryArea = (size.y - height) * size.x;
+        return Mathf.Rad2Deg * (dryArea < dryWidth * size.y * 0.5f
+            ? Mathf.Atan2(2f * dryArea, dryWidth * dryWidth)
+            : Mathf.Atan2(size.y, 2f * (fraction * size.x - wetWidth)));
+    }
+
+    internal void ShowStream(Vector3 lip, Color color, float height, float head, float tail, float impact)
+    {
+        if (stream == null)
         {
-
-
-            topIndexBefore = Mathf.Clamp(topIndexBefore, 0, segmentViews.Count - 1);
-            var sr = segmentViews[topIndexBefore];
-
-            int pouredUnits = -amountDelta;
-
-            float startH = sr.size.y;
-
-            // tổng unit BEFORE = sau pour + đã rót
-            int filledUnitsBefore = model.filledAmount + pouredUnits;
-
-            // các unit bị rót nằm ở đỉnh segment
-            int startUnit = filledUnitsBefore - pouredUnits;
-
-            float reduceH = 0f;
-            for (int i = 0; i < pouredUnits; i++)
-                reduceH += layerH[startUnit + i];
-
-            float endH = Mathf.Max(0f, startH - reduceH);
-
-            float bottomOfTop1 = bottomY + SumUnits(0, model.filledAmount);
-
-            float startY = bottomOfTop1 + startH * 0.5f;
-            float endY = bottomOfTop1 + endH * 0.5f;
-
-
-            Sequence s = DOTween.Sequence();
-
-            s.Join(DOTween.To(() => startH, v =>
-            {
-                sr.size = new Vector2(innerW, v);
-            }, endH, dur).SetEase(Ease.Linear));
-
-            s.Join(DOTween.To(() => startY, v =>
-            {
-                var p = sr.transform.localPosition;
-                p.y = v;
-                sr.transform.localPosition = p;
-            }, endY, dur).SetEase(Ease.Linear));
-
-            s.OnComplete(() =>
-            {
-                sr.size = new Vector2(innerW, 0f);
-                sr.gameObject.SetActive(false);
-            });
-            topTween = s;
-            return;
+            stream = Instantiate(segmentPrefab, segmentsRoot);
+            stream.name = "PourStream";
+            stream.sharedMaterial = pourStreamMaterial;
+            stream.maskInteraction = SpriteMaskInteraction.None;
+            stream.sortingOrder = liquid.sortingOrder + 1;
+            streamProperties = new MaterialPropertyBlock();
         }
 
-        // CASE B: TO (amountDelta > 0)
-        int topIndexAfter = model.segments.Count - 1;
-        topIndexAfter = Mathf.Clamp(topIndexAfter, 0, segmentViews.Count - 1);
+        Vector3 start = segmentsRoot.InverseTransformPoint(lip);
+        // Submerge the tip through the ripple, but keep it above the rounded glass base.
+        float endY = bottomY + Mathf.Max(1.5f * streamRadius, height - streamRadius);
+        float drop = Mathf.Max(0.01f, start.y - endY);
+        float toRim = Mathf.Max(0.01f, start.y - pourPoint_Right.localPosition.y);
+        stream.enabled = true;
+        stream.color = color;
+        stream.size = new Vector2(Mathf.Abs(start.x) + 6f * streamRadius, drop + 4f * streamRadius);
+        stream.transform.localPosition = new Vector3(start.x * 0.5f, start.y - drop * 0.5f, 0f);
+        streamProperties.SetVector(JetId, new Vector4(start.x, drop, toRim, streamRadius));
+        streamProperties.SetVector(EndsId, new Vector4(head, tail, impact, 0f));
+        stream.SetPropertyBlock(streamProperties);
+    }
 
-        var srAfter = segmentViews[topIndexAfter];
-        srAfter.gameObject.SetActive(true);
-        srAfter.drawMode = SpriteDrawMode.Sliced;
-
-        var topSeg = model.segments[topIndexAfter];
-        srAfter.color = ColorPalette.GetColor(topSeg.colorId);
-
-        bool addedNewSegment = (topIndexAfter != topIndexBefore);
-
-        float startH_to = addedNewSegment ? 0f : srAfter.size.y;
-        float endH_to = startH_to + SumUnits(
-            model.filledAmount - topSeg.Amount,
-            amountDelta
-        );
-
-        int belowUnits = model.filledAmount - topSeg.Amount;
-        float bottomOfTop = bottomY + SumUnits(0, belowUnits);
-
-        float startY_to = bottomOfTop + startH_to * 0.5f;
-        float endY_to = bottomOfTop + endH_to * 0.5f;
-
-        srAfter.size = new Vector2(innerW, startH_to);
-        srAfter.transform.localPosition = new Vector3(0f, startY_to, 0f);
-
-        Sequence s2 = DOTween.Sequence();
-
-        s2.Join(DOTween.To(() => startH_to, v =>
-        {
-            srAfter.size = new Vector2(innerW, v);
-        }, endH_to, dur).SetEase(Ease.Linear));
-
-        s2.Join(DOTween.To(() => startY_to, v =>
-        {
-            var p = srAfter.transform.localPosition;
-            p.y = v;
-            srAfter.transform.localPosition = p;
-        }, endY_to, dur).SetEase(Ease.Linear));
-
-        topTween = s2;
+    internal void HideStream()
+    {
+        if (stream != null) stream.enabled = false;
     }
 
     public void AnimateCap()
@@ -348,9 +301,4 @@ public class TubeView : MonoBehaviour
         return pourPoint_Left;
     }
 
-    internal void Refresh()
-    {
-        EnsureViewCount();
-        BuildSements();
-    }
 }
